@@ -13,7 +13,7 @@ def run_evaluation():
     # 1. Pipeline Real (Dados do Sentinel-2 + Polígono MapBiomas)
     # Usando o mesmo bbox de teste que já validamos
     bbox = [-45.21, -8.45, -45.15, -8.39]
-    tiles = processor.run_full_pipeline(bbox, "2026-05-01/2026-06-01", [])
+    tiles, img_transform = processor.run_full_pipeline(bbox, "2026-05-01/2026-06-01", [])
     
     if not tiles:
         print("Pipeline não retornou tiles para avaliação.")

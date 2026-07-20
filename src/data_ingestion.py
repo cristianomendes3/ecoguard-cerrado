@@ -48,35 +48,66 @@ class DataIngestionPipeline:
             logger.error(f"[STAC] Erro crítico na requisição: {e}")
             return None
 
-    def extract_spectral_tensor(self, item: dict, bbox: List[float], bands: List[str] = ['blue', 'green', 'red', 'nir']) -> np.ndarray:
+    def extract_spectral_tensor(
+        self, item: dict, bbox: List[float], bands: List[str] = ['blue', 'green', 'red', 'nir']
+    ) -> Tuple[np.ndarray, "rasterio.Affine"]:
+        """
+        Extrai o tensor espectral recortado ao bbox e retorna também o
+        Affine transform correspondente a ESSE recorte (não da cena inteira).
+
+        Isso é essencial: a máscara do MapBiomas (ground truth) precisa ser
+        rasterizada usando o mesmo transform do recorte, senão os polígonos
+        caem em pixels errados em relação ao tensor.
+        """
         tensor_layers = []
+        window_transform = None
+        expected_shape = None
+
         try:
+            from rasterio.warp import transform_bounds
+
             for band in bands:
                 asset_key = band if band in item.assets else f"{band}-jp2"
                 asset_href = item.assets[asset_key].href
-                
+
                 with rasterio.open(asset_href) as src:
-                    # 1. Reprojeta o bbox para o CRS da imagem (importante!)
-                    from rasterio.warp import transform_bounds
+                    # 1. Reprojeta o bbox (WGS84) para o CRS nativo da imagem (ex: UTM)
                     dst_crs = src.crs
-                    # Transforma o bbox para o CRS do arquivo (ex: UTM para WGS84)
                     new_bbox = transform_bounds("epsg:4326", dst_crs, *bbox)
-                    
-                    # 2. Tenta ler a janela transformada
+
+                    # 2. Janela correspondente ao bbox, arredondada para pixels
+                    # inteiros (garante shape consistente entre bandas)
                     window = from_bounds(*new_bbox, src.transform)
+                    window = window.round_offsets().round_lengths()
+
                     data = src.read(1, window=window, boundless=True, fill_value=0)
-                    
-                    # 3. Se ainda vier vazio, ler a imagem toda como fallback (debug)
+
+                    if expected_shape is None:
+                        expected_shape = data.shape
+                    elif data.shape != expected_shape:
+                        raise RuntimeError(
+                            f"Banda {band} veio com shape {data.shape}, "
+                            f"esperado {expected_shape}. Abortando para não corromper o tensor."
+                        )
+
                     if data.size == 0:
-                        logger.warning(f"[RASTERIO] Recorte vazio na banda {band}. Lendo cena inteira.")
-                        data = src.read(1)
-                    
+                        raise RuntimeError(
+                            f"Recorte vazio na banda {band} para BBOX {bbox}. "
+                            "Não seguimos com fallback de cena inteira (quebraria o alinhamento)."
+                        )
+
+                    # Guarda o transform DO RECORTE (não do arquivo inteiro) —
+                    # é isso que a rasterização da máscara precisa usar depois.
+                    if window_transform is None:
+                        window_transform = rasterio.windows.transform(window, src.transform)
+
                     tensor_layers.append(data.astype(np.float32))
-            
-            return np.stack(tensor_layers, axis=0)
+
+            tensor = np.stack(tensor_layers, axis=0)
+            return tensor, window_transform
         except Exception as e:
             logger.error(f"[RASTERIO] Falha: {e}")
-            raise RuntimeError("Falha na montagem.")
+            raise RuntimeError(f"Falha na montagem do tensor espectral: {e}")
 
 # Exemplo de uso para validação do módulo
 if __name__ == "__main__":
@@ -86,5 +117,6 @@ if __name__ == "__main__":
     item = pipeline.fetch_sentinel_item(alerta['bbox'], "2026-05-01/2026-06-01")
     
     if item:
-        tensor = pipeline.extract_spectral_tensor(item, alerta['bbox'])
+        tensor, tensor_transform = pipeline.extract_spectral_tensor(item, alerta['bbox'])
         print(f"[SUCESSO] Tensor gerado: {tensor.shape}")
+        print(f"[SUCESSO] Transform do recorte: {tensor_transform}")

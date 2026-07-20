@@ -15,13 +15,14 @@ def testar_pipeline_completo():
         
         # Executa o pipeline (passamos uma lista vazia de geometrias para o teste inicial)
         # O processador deve baixar o tensor e processar os tiles
-        tiles = processor.run_full_pipeline(bbox, "2026-05-01/2026-06-01", [])
+        tiles, img_transform = processor.run_full_pipeline(bbox, "2026-05-01/2026-06-01", [])
         
         print(f"\n[SUCESSO] Pipeline finalizado!")
         print(f"Total de tiles gerados: {len(tiles)}")
         if len(tiles) > 0:
             print(f"Dimensão de um tile de cena: {tiles[0][0].shape}")
             print(f"Dimensão de um tile de máscara: {tiles[0][1].shape}")
+            print(f"Transform do recorte: {img_transform}")
         
     except Exception as e:
         print(f"\n[ERRO] O pipeline falhou no teste de integração: {e}")

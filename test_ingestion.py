@@ -16,8 +16,9 @@ def testar_ingestao():
 
         if item:
             # Extrair tensor
-            tensor = pipeline.extract_spectral_tensor(item, alerta['bbox'], bands=['blue', 'green', 'red', 'nir'])
+            tensor, tensor_transform = pipeline.extract_spectral_tensor(item, alerta['bbox'], bands=['blue', 'green', 'red', 'nir'])
             print(f"Sucesso! Dimensões do Tensor: {tensor.shape}")
+            print(f"Transform do recorte: {tensor_transform}")
         else:
             print("Falha: Item STAC não encontrado.")
     else:
