@@ -33,11 +33,11 @@ class DataProcessor:
             return [], None
 
         # Extrai tensor E o transform do RECORTE (não da cena inteira)
-        tensor, tensor_transform = self.ingestor.extract_spectral_tensor(item, bbox)
+        tensor, img_transform = self.ingestor.extract_spectral_tensor(item, bbox)
 
         # 2. Rasterização (Ground Truth) usando o transform correto do recorte
         mask = self.processor.create_mask_from_geojson(
-            geojson_features, tensor_transform, (tensor.shape[1], tensor.shape[2])
+            geojson_features, img_transform, (tensor.shape[1], tensor.shape[2])
         )
 
         # 3. Tiling
@@ -45,7 +45,7 @@ class DataProcessor:
 
         logger.info(f"[PROCESSOR] Pipeline concluído: {len(tiles)} tiles gerados.")
 
-        return tiles, tensor_transform
+        return tiles, img_transform
 
 # Exemplo de teste do orquestrador
 if __name__ == "__main__":
