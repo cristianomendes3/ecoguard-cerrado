@@ -14,7 +14,7 @@ class MetricsEvaluator:
         return (nir - red) / (nir + red + 1e-8)
 
     @staticmethod
-    def calculate_iou(pred: np.ndarray, target: np.ndarray, threshold: float = 0.5, smooth: float = 1e-6) -> float:
+    def calculate_iou(pred: np.ndarray, target: np.ndarray, threshold: float = 0.5) -> float:
         """Calcula IoU binário entre previsão e gabarito real."""
         pred = (pred > threshold).astype(np.uint8)
         target = (target > 0.5).astype(np.uint8)
@@ -22,7 +22,10 @@ class MetricsEvaluator:
         intersection = np.logical_and(pred, target).sum()
         union = np.logical_or(pred, target).sum()
         
-        return float((intersection + smooth) / (union + smooth))
+        if union == 0:
+            return 1.0 if intersection == 0 else 0.0
+            
+        return float(intersection / union)
 
     @staticmethod
     def calculate_accuracy(pred: np.ndarray, target: np.ndarray, threshold: float = 0.5) -> float:
