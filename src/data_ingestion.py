@@ -47,12 +47,6 @@ class DataIngestionPipeline:
     Cliente para a API v2 do MapBiomas Alerta (GraphQL): cuida da
     autenticação (Bearer Token) e da consulta de alertas de
     desmatamento.
-
-    NOTA: a integração com Sentinel-2/STAC (Brazil Data Cube) ainda
-    não foi religada aqui porque o BDC_ACCESS_TOKEN não foi obtido.
-    Assim que tiver o token, o método fetch_sentinel_item +
-    extract_spectral_tensor da versão anterior precisa voltar pra
-    essa classe, senão a Issue 2 não recebe o tensor (4, H, W).
     """
 
     def __init__(
@@ -75,7 +69,7 @@ class DataIngestionPipeline:
             )
 
     # ------------------------------------------------------------------
-    # Autenticação
+    # Autenticação MapBiomas
     # ------------------------------------------------------------------
     def _get_mapbiomas_token(self) -> str:
         """
@@ -203,7 +197,7 @@ class DataIngestionPipeline:
         return self._mapbiomas_graphql_request(introspection_query, {"name": type_name})
 
     # ------------------------------------------------------------------
-    # Consulta de alertas
+    # Consulta MapBiomas
     # ------------------------------------------------------------------
     def query_mapbiomas_alerts_raw(
         self,
@@ -330,16 +324,127 @@ class DataIngestionPipeline:
 
         logger.warning(f"[MAPBIOMAS] Não foi possível interpretar o formato de bbox: {bbox_str!r}")
         return None
+    
+    # ------------------------------------------------------------------
+    # Consulta STAC (Sentinel-2)
+    # ------------------------------------------------------------------
+    def fetch_sentinel_item(self, bbox: List[float], date_range: Tuple[str, str]) -> Optional[Dict]:
+        """
+        Tenta buscar a imagem via Brazil Data Cube. Se falhar ou não houver token,
+        realiza o Fallback acessando a API STAC pública da AWS (Earth Search).
+        """
+        start_date, end_date = date_range
+        stac_datetime = f"{start_date}T00:00:00Z/{end_date}T23:59:59Z"
+        bdc_token = os.environ.get("BDC_ACCESS_TOKEN")
 
+        # 1. Tentativa Primária: Brazil Data Cube (BDC)
+        if bdc_token:
+            try:
+                logger.info("[STAC] Acessando Brazil Data Cube via STAC...")
+                bdc_url = "https://data.inpe.br/stac/search"
+                headers = {"Authorization": f"Bearer {bdc_token}"}
+                payload = {
+                    "collections": ["S2-16D-2"], # Coleção genérica do BDC. Ajuste se necessário.
+                    "bbox": bbox,
+                    "datetime": stac_datetime,
+                    "limit": 1
+                }
+                resp = requests.post(bdc_url, json=payload, headers=headers, timeout=15)
+                resp.raise_for_status()
+                
+                features = resp.json().get("features", [])
+                if features:
+                    logger.info("[STAC] Imagem resgatada com sucesso via BDC!")
+                    return features[0]
+            except Exception as e:
+                logger.warning(f"[STAC] Falha ao consultar BDC: {e}. Iniciando Fallback AWS...")
+        else:
+            logger.info("[STAC] Sem BDC_ACCESS_TOKEN. Acionando Fallback (AWS Earth Search)...")
+
+        # 2. Fallback: AWS Earth Search
+        try:
+            aws_url = "https://earth-search.aws.element84.com/v1/search"
+            payload_aws = {
+                "collections": ["sentinel-2-l2a"],
+                "bbox": bbox,
+                "datetime": stac_datetime,
+                "limit": 1
+            }
+            resp_aws = requests.post(aws_url, json=payload_aws, timeout=15)
+            resp_aws.raise_for_status()
+            
+            features_aws = resp_aws.json().get("features", [])
+            if features_aws:
+                logger.info("[STAC] Imagem Sentinel-2 resgatada via AWS Element 84!")
+                return features_aws[0]
+                
+            logger.warning("[STAC] Nenhuma imagem encontrada no Fallback AWS para os parâmetros fornecidos.")
+        except Exception as e:
+            logger.error(f"[STAC] Falha crítica no Fallback AWS: {e}")
+
+        return None
+
+    def extract_spectral_tensor(self, stac_item: Dict, bbox: List[float]) -> Optional[np.ndarray]:
+        """
+        Constrói o tensor (4, H, W) com as bandas espectrais extraídas do STAC item,
+        recortando exatamente a área da Bounding Box (bbox).
+        """
+        try:
+            import rasterio
+            from rasterio.windows import from_bounds
+            from rasterio.warp import transform_bounds
+            
+            assets = stac_item.get("assets", {})
+            
+            # Diferencia o mapeamento de bandas: AWS (Earth Search) usa nomes, BDC usa 'B02'
+            if "blue" in assets:
+                band_keys = ["blue", "green", "red", "nir"]
+            elif "B02" in assets:
+                band_keys = ["B02", "B03", "B04", "B08"]
+            else:
+                logger.error("[TENSOR] Não foi possível identificar as bandas no STAC item.")
+                return None
+            
+            bands_data = []
+            
+            # 1. Abre a primeira banda para ler metadados espaciais e calcular a janela
+            first_url = assets[band_keys[0]]["href"]
+            
+            with rasterio.open(first_url) as src:
+                src_crs = src.crs
+                
+                # 2. Reprojeta o BBOX de WGS84 (MapBiomas) para o CRS nativo do Sentinel-2 (UTM)
+                bbox_utm = transform_bounds("EPSG:4326", src_crs, *bbox)
+                
+                # 3. Calcula a janela (pixels) correspondente ao BBOX
+                window = from_bounds(*bbox_utm, transform=src.transform)
+                
+            # 4. Baixa os pixels de cada banda apenas dentro dessa janela
+            for bk in band_keys:
+                url = assets[bk]["href"]
+                with rasterio.open(url) as src:
+                    # Lê apenas o recorte necessário via HTTP Range Requests
+                    band_array = src.read(1, window=window)
+                    bands_data.append(band_array)
+                    
+            # 5. Empilha as 4 bandas no formato (4, H, W)
+            tensor = np.stack(bands_data, axis=0).astype(np.float32)
+            logger.info(f"[TENSOR] Tensor extraído com sucesso. Shape final: {tensor.shape}")
+            return tensor
+            
+        except ImportError:
+            logger.error("[TENSOR] 'rasterio' não instalado. Instale com 'pip install rasterio'.")
+            return None
+        except Exception as e:
+            logger.error(f"[TENSOR] Erro ao extrair tensor: {e}")
+            return None
 
 if __name__ == "__main__":
     import sys
-
     set_global_seeds(42)
-
     pipeline = DataIngestionPipeline()
 
-    # Uso: python data_ingestion.py --introspect [NomeDoTipo]
+    # 1. Uso: python data_ingestion.py --introspect [NomeDoTipo]
     if "--introspect" in sys.argv:
         idx = sys.argv.index("--introspect")
         type_name = sys.argv[idx + 1] if len(sys.argv) > idx + 1 else "Query"
@@ -348,20 +453,20 @@ if __name__ == "__main__":
         print(json.dumps(info, indent=2, ensure_ascii=False))
         raise SystemExit(0)
 
-    # Uso: python data_ingestion.py --debug-alerts
+    # 2. Uso: python data_ingestion.py --debug-alerts
     if "--debug-alerts" in sys.argv:
         print("=== Amostra bruta de alertas (sem parsing) ===")
-        raw = pipeline.query_mapbiomas_alerts_raw(("2026-05-01", "2026-05-31"), limit=3)
+        raw = pipeline.query_mapbiomas_alerts_raw(("2026-01-01", "2026-06-01"), limit=3)
         print(json.dumps(raw, indent=2, ensure_ascii=False))
         raise SystemExit(0)
 
-    # Uso: python data_ingestion.py --list-biomes [page_size] [max_pages] [start_date] [end_date] [dateType]
+    # 3. Uso: python data_ingestion.py --list-biomes [page_size] [max_pages] [start_date] [end_date] [dateType]
     if "--list-biomes" in sys.argv:
         idx = sys.argv.index("--list-biomes")
         page_size = int(sys.argv[idx + 1]) if len(sys.argv) > idx + 1 else 100
         max_pages = int(sys.argv[idx + 2]) if len(sys.argv) > idx + 2 else 10
-        start_date = sys.argv[idx + 3] if len(sys.argv) > idx + 3 else "2026-05-01"
-        end_date = sys.argv[idx + 4] if len(sys.argv) > idx + 4 else "2026-05-31"
+        start_date = sys.argv[idx + 3] if len(sys.argv) > idx + 3 else "2026-01-01"
+        end_date = sys.argv[idx + 4] if len(sys.argv) > idx + 4 else "2026-06-01"
         date_type = sys.argv[idx + 5] if len(sys.argv) > idx + 5 else "DetectedAt"
 
         biomas = {}
@@ -397,12 +502,23 @@ if __name__ == "__main__":
             print(f"  {nome}: {qtd}")
         raise SystemExit(0)
 
-    # Fluxo padrão: autentica e busca alertas reais do Cerrado.
-    alertas = pipeline.query_mapbiomas_alerts(("2024-01-01", "2026-12-31"), biome="CERRADO")
+    # 4. Fluxo principal (Default): Demonstração STAC + MapBiomas
+    janela_validada = ("2026-01-01", "2026-06-01")
+    logger.info(f"Iniciando captura de dados no período: {janela_validada}")
+
+    alertas = pipeline.query_mapbiomas_alerts(janela_validada, biome="CERRADO")
 
     if not alertas:
-        raise SystemExit("[SAÍDA] Nenhum alerta real retornado pela API do MapBiomas para o período.")
+        raise SystemExit("[SAÍDA] Nenhum alerta retornado pela API do MapBiomas para o período.")
 
-    print(f"[SUCESSO] {len(alertas)} alerta(s) encontrados.")
-    for a in alertas[:5]:
-        print(f"  - id={a['id']} bbox={a['bbox']}")
+    print(f"\n[SUCESSO] {len(alertas)} alerta(s) encontrados. Testando fallback STAC no primeiro alerta...")
+    
+    alerta_alvo = alertas[0]
+    print(f"  - Alvo: ID={alerta_alvo['id']} BBOX={alerta_alvo['bbox']}")
+    
+    stac_item = pipeline.fetch_sentinel_item(alerta_alvo['bbox'], janela_validada)
+    
+    if stac_item:
+        tensor = pipeline.extract_spectral_tensor(stac_item, alerta_alvo['bbox'])
+        if tensor is not None:
+            print(f"[SUCESSO] Pipeline STAC concluído. Formato do Tensor: {tensor.shape}")
