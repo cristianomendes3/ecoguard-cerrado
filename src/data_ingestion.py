@@ -2,7 +2,7 @@ import os
 import random
 import logging
 import json
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import requests
@@ -384,7 +384,7 @@ class DataIngestionPipeline:
 
         return None
 
-    def extract_spectral_tensor(self, stac_item: Dict, bbox: List[float]) -> Optional[np.ndarray]:
+    def extract_spectral_tensor(self, stac_item: Dict, bbox: List[float]) -> Tuple[Optional[np.ndarray], Optional[Any]]:
         """
         Constrói o tensor (4, H, W) com as bandas espectrais extraídas do STAC item,
         recortando exatamente a área da Bounding Box (bbox).
@@ -418,8 +418,14 @@ class DataIngestionPipeline:
                 
                 # 3. Calcula a janela (pixels) correspondente ao BBOX
                 window = from_bounds(*bbox_utm, transform=src.transform)
+
+                # 4. Arredonda para evitar erro de shape entre bandas
+                window = window.round_offsets().round_lengths()
+
+                # 5. Salva o transform específico deste recorte
+                window_transform = rasterio.windows.transform(window, src.transform)
                 
-            # 4. Baixa os pixels de cada banda apenas dentro dessa janela
+            # 6. Baixa os pixels de cada banda apenas dentro dessa janela
             for bk in band_keys:
                 url = assets[bk]["href"]
                 with rasterio.open(url) as src:
@@ -427,17 +433,19 @@ class DataIngestionPipeline:
                     band_array = src.read(1, window=window)
                     bands_data.append(band_array)
                     
-            # 5. Empilha as 4 bandas no formato (4, H, W)
+            # 7. Empilha as 4 bandas no formato (4, H, W)
             tensor = np.stack(bands_data, axis=0).astype(np.float32)
             logger.info(f"[TENSOR] Tensor extraído com sucesso. Shape final: {tensor.shape}")
-            return tensor
+
+            # 8. Retorna o tensor e o transform para uso posterior (georreferenciamento)
+            return tensor, window_transform
             
         except ImportError:
             logger.error("[TENSOR] 'rasterio' não instalado. Instale com 'pip install rasterio'.")
-            return None
+            return None, None
         except Exception as e:
             logger.error(f"[TENSOR] Erro ao extrair tensor: {e}")
-            return None
+            return None, None
 
 if __name__ == "__main__":
     import sys
@@ -519,6 +527,9 @@ if __name__ == "__main__":
     stac_item = pipeline.fetch_sentinel_item(alerta_alvo['bbox'], janela_validada)
     
     if stac_item:
-        tensor = pipeline.extract_spectral_tensor(stac_item, alerta_alvo['bbox'])
+        # Desempacota o retorno da função extract_spectral_tensor
+        tensor, transform = pipeline.extract_spectral_tensor(stac_item, alerta_alvo['bbox'])
+
         if tensor is not None:
             print(f"[SUCESSO] Pipeline STAC concluído. Formato do Tensor: {tensor.shape}")
+            print(f"[SUCESSO] Transform do recorte: {transform}")
