@@ -337,6 +337,9 @@ class DataIngestionPipeline:
         stac_datetime = f"{start_date}T00:00:00Z/{end_date}T23:59:59Z"
         bdc_token = os.environ.get("BDC_ACCESS_TOKEN")
 
+        # Configuração de ordenação STAC para priorizar o menor percentual de nuvens
+        stac_sortby = [{"field": "eo:cloud_cover", "direction": "asc"}]
+
         # 1. Tentativa Primária: Brazil Data Cube (BDC)
         if bdc_token:
             try:
@@ -347,7 +350,8 @@ class DataIngestionPipeline:
                     "collections": ["S2-16D-2"], # Coleção genérica do BDC. Ajuste se necessário.
                     "bbox": bbox,
                     "datetime": stac_datetime,
-                    "limit": 1
+                    "limit": 1,
+                    "sortby": stac_sortby
                 }
                 resp = requests.post(bdc_url, json=payload, headers=headers, timeout=15)
                 resp.raise_for_status()
@@ -368,7 +372,8 @@ class DataIngestionPipeline:
                 "collections": ["sentinel-2-l2a"],
                 "bbox": bbox,
                 "datetime": stac_datetime,
-                "limit": 1
+                "limit": 1,
+                "sortby": stac_sortby
             }
             resp_aws = requests.post(aws_url, json=payload_aws, timeout=15)
             resp_aws.raise_for_status()
