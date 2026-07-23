@@ -33,8 +33,3 @@ class MetricsEvaluator:
         pred_binary = (pred > threshold).astype(np.uint8)
         target_binary = (target > 0.5).astype(np.uint8)
         return float(np.mean(pred_binary == target_binary))
-
-    @staticmethod
-    def calculate_accuracy(pred: np.ndarray, target: np.ndarray) -> float:
-        """Acurácia Global."""
-        return float(np.mean(pred == target))
