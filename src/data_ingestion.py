@@ -333,7 +333,7 @@ class DataIngestionPipeline:
         Tenta buscar a imagem via Brazil Data Cube. Se falhar ou não houver token,
         realiza o Fallback acessando a API STAC pública da AWS (Earth Search).
         """
-        start_date, end_date = date_range
+        start_date, end_date = date_range.split('/')
         stac_datetime = f"{start_date}T00:00:00Z/{end_date}T23:59:59Z"
         bdc_token = os.environ.get("BDC_ACCESS_TOKEN")
 
