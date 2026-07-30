@@ -7,9 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import requests
 
-# Carrega variáveis de um arquivo .env local, se existir e se python-dotenv
-# estiver instalado. Isso permite manter tokens/credenciais fora do código
-# e fora do histórico do terminal.
+# Carrega variáveis de ambiente do arquivo .env local, mantendo credenciais seguras.
 try:
     from dotenv import load_dotenv
 
@@ -222,6 +220,7 @@ class DataIngestionPipeline:
               bbox
               detectedAt
               crossedBiomes
+              geometryWkt
             }
             metadata {
               totalCount
@@ -286,7 +285,7 @@ class DataIngestionPipeline:
                     )
                     continue
 
-                alerts.append({"id": alert.get("alertCode"), "bbox": bbox})
+                alerts.append({"id": alert.get("alertCode"), "bbox": bbox, "geometry": alert.get("geometryWkt")})
 
             if total_count is not None and page * page_size >= total_count:
                 break
@@ -330,68 +329,52 @@ class DataIngestionPipeline:
     # ------------------------------------------------------------------
     def fetch_sentinel_item(self, bbox: List[float], date_range: Tuple[str, str]) -> Optional[Dict]:
         """
-        Tenta buscar a imagem via Brazil Data Cube. Se falhar ou não houver token,
-        realiza o Fallback acessando a API STAC pública da AWS (Earth Search).
+        Busca a imagem de satélite diretamente na API STAC pública 
+        da AWS (Earth Search), retornando o dicionário nativo.
         """
-        start_date, end_date = date_range.split('/')
-        stac_datetime = f"{start_date}T00:00:00Z/{end_date}T23:59:59Z"
-        bdc_token = os.environ.get("BDC_ACCESS_TOKEN")
-
-        # Configuração de ordenação STAC para priorizar o menor percentual de nuvens
-        stac_sortby = [{"field": "eo:cloud_cover", "direction": "asc"}]
-
-        # 1. Tentativa Primária: Brazil Data Cube (BDC)
-        if bdc_token:
-            try:
-                logger.info("[STAC] Acessando Brazil Data Cube via STAC...")
-                bdc_url = "https://data.inpe.br/stac/search"
-                headers = {"Authorization": f"Bearer {bdc_token}"}
-                payload = {
-                    "collections": ["S2-16D-2"], # Coleção genérica do BDC. Ajuste se necessário.
-                    "bbox": bbox,
-                    "datetime": stac_datetime,
-                    "limit": 1,
-                    "sortby": stac_sortby
-                }
-                resp = requests.post(bdc_url, json=payload, headers=headers, timeout=15)
-                resp.raise_for_status()
-                
-                features = resp.json().get("features", [])
-                if features:
-                    logger.info("[STAC] Imagem resgatada com sucesso via BDC!")
-                    return features[0]
-            except Exception as e:
-                logger.warning(f"[STAC] Falha ao consultar BDC: {e}. Iniciando Fallback AWS...")
+        if isinstance(date_range, str):
+            start_date, end_date = date_range.split('/')
         else:
-            logger.info("[STAC] Sem BDC_ACCESS_TOKEN. Acionando Fallback (AWS Earth Search)...")
-
-        # 2. Fallback: AWS Earth Search
+            start_date, end_date = date_range
+            
+        # Formata para o padrão RFC3339 exigido pela AWS
+        stac_datetime = f"{start_date}T00:00:00Z/{end_date}T23:59:59Z"
+        
+        logger.info("[STAC] Acessando AWS Earth Search...")
+        
         try:
             aws_url = "https://earth-search.aws.element84.com/v1/search"
+            
+            # Payload minimalista garantindo estabilidade
             payload_aws = {
                 "collections": ["sentinel-2-l2a"],
                 "bbox": bbox,
                 "datetime": stac_datetime,
-                "limit": 1,
-                "sortby": stac_sortby
+                "limit": 1
             }
+            
             resp_aws = requests.post(aws_url, json=payload_aws, timeout=15)
+            
+            if resp_aws.status_code != 200:
+                logger.error(f"[STAC] Erro detalhado da AWS: {resp_aws.text}")
+                
             resp_aws.raise_for_status()
             
-            features_aws = resp_aws.json().get("features", [])
-            if features_aws:
-                logger.info("[STAC] Imagem Sentinel-2 resgatada via AWS Element 84!")
-                return features_aws[0]
+            features = resp_aws.json().get("features", [])
+            if features:
+                logger.info("[STAC] Imagem Sentinel-2 resgatada com sucesso via AWS!")
+                # Retorna o dicionário real e limpo da imagem STAC
+                return features[0]
                 
-            logger.warning("[STAC] Nenhuma imagem encontrada no Fallback AWS para os parâmetros fornecidos.")
+            logger.warning("[STAC] Nenhuma imagem encontrada na AWS para os parâmetros.")
         except Exception as e:
-            logger.error(f"[STAC] Falha crítica no Fallback AWS: {e}")
+            logger.error(f"[STAC] Falha na comunicação com a AWS: {e}")
 
         return None
 
-    def extract_spectral_tensor(self, stac_item: Dict, bbox: List[float]) -> Tuple[Optional[np.ndarray], Optional[Any]]:
+    def extract_spectral_tensor(self, stac_item: Dict, bbox: List[float]) -> Tuple[Optional[np.ndarray], Optional[Any], Optional[Any]]:
         """
-        Constrói o tensor (4, H, W) com as bandas espectrais extraídas do STAC item,
+        Constrói o tensor (4, H, W) com as bandas espectrais extraídas da AWS,
         recortando exatamente a área da Bounding Box (bbox).
         """
         try:
@@ -399,16 +382,15 @@ class DataIngestionPipeline:
             from rasterio.windows import from_bounds
             from rasterio.warp import transform_bounds
             
+            # O objeto stac_item agora é um dicionário real
             assets = stac_item.get("assets", {})
             
-            # Diferencia o mapeamento de bandas: AWS (Earth Search) usa nomes, BDC usa 'B02'
-            if "blue" in assets:
-                band_keys = ["blue", "green", "red", "nir"]
-            elif "B02" in assets:
-                band_keys = ["B02", "B03", "B04", "B08"]
-            else:
-                logger.error("[TENSOR] Não foi possível identificar as bandas no STAC item.")
-                return None
+            # Mapeamento definitivo de bandas para a AWS Earth Search
+            band_keys = ["blue", "green", "red", "nir"]
+            
+            if not all(k in assets for k in band_keys):
+                logger.error("[TENSOR] Bandas espectrais necessárias não encontradas no STAC item.")
+                return None, None
             
             bands_data = []
             
@@ -418,7 +400,7 @@ class DataIngestionPipeline:
             with rasterio.open(first_url) as src:
                 src_crs = src.crs
                 
-                # 2. Reprojeta o BBOX de WGS84 (MapBiomas) para o CRS nativo do Sentinel-2 (UTM)
+                # 2. Reprojeta o BBOX para o CRS nativo do Sentinel-2 (UTM)
                 bbox_utm = transform_bounds("EPSG:4326", src_crs, *bbox)
                 
                 # 3. Calcula a janela (pixels) correspondente ao BBOX
@@ -434,7 +416,7 @@ class DataIngestionPipeline:
             for bk in band_keys:
                 url = assets[bk]["href"]
                 with rasterio.open(url) as src:
-                    # Lê apenas o recorte necessário via HTTP Range Requests
+                    # Leitura em memória via HTTP Range Requests (Tiling espacial)
                     band_array = src.read(1, window=window)
                     bands_data.append(band_array)
                     
@@ -442,15 +424,14 @@ class DataIngestionPipeline:
             tensor = np.stack(bands_data, axis=0).astype(np.float32)
             logger.info(f"[TENSOR] Tensor extraído com sucesso. Shape final: {tensor.shape}")
 
-            # 8. Retorna o tensor e o transform para uso posterior (georreferenciamento)
-            return tensor, window_transform
+            return tensor, window_transform, src_crs
             
         except ImportError:
-            logger.error("[TENSOR] 'rasterio' não instalado. Instale com 'pip install rasterio'.")
-            return None, None
+            logger.error("[TENSOR] 'rasterio' não instalado.")
+            return None, None, None
         except Exception as e:
             logger.error(f"[TENSOR] Erro ao extrair tensor: {e}")
-            return None, None
+            return None, None, None
 
 if __name__ == "__main__":
     import sys
@@ -524,7 +505,7 @@ if __name__ == "__main__":
     if not alertas:
         raise SystemExit("[SAÍDA] Nenhum alerta retornado pela API do MapBiomas para o período.")
 
-    print(f"\n[SUCESSO] {len(alertas)} alerta(s) encontrados. Testando fallback STAC no primeiro alerta...")
+    print(f"\n[SUCESSO] {len(alertas)} alerta(s) encontrados. Testando ingestão STAC via AWS no primeiro alerta...")
     
     alerta_alvo = alertas[0]
     print(f"  - Alvo: ID={alerta_alvo['id']} BBOX={alerta_alvo['bbox']}")

@@ -1,6 +1,9 @@
 from src.data_ingestion import DataIngestionPipeline
 from src.geo_utils import GeoProcessor
 import logging
+import pyproj
+from shapely.geometry import shape, mapping
+from shapely.ops import transform
 
 logger = logging.getLogger(__name__)
 
@@ -32,12 +35,26 @@ class DataProcessor:
             logger.warning(f"[PROCESSOR] Falha na ingestão para BBOX {bbox}. Pulando.")
             return [], None
 
-        # Extrai tensor E o transform do RECORTE (não da cena inteira)
-        tensor, img_transform = self.ingestor.extract_spectral_tensor(item, bbox)
+        # Extrai tensor, transform do RECORTE e o CRS nativo da imagem
+        tensor, img_transform, img_crs = self.ingestor.extract_spectral_tensor(item, bbox)
+        
+        if tensor is None:
+            return [], None
 
-        # 2. Rasterização (Ground Truth) usando o transform correto do recorte
+        # Reprojeta os features do MapBiomas (EPSG:4326) para o CRS da imagem (UTM)
+        project = pyproj.Transformer.from_crs("EPSG:4326", img_crs, always_xy=True).transform
+        reprojected_features = []
+        
+        for feat in geojson_features:
+            geom = shape(feat["geometry"])
+            geom_proj = transform(project, geom)
+            feat_proj = dict(feat) # Cria uma cópia do dicionário
+            feat_proj["geometry"] = mapping(geom_proj)
+            reprojected_features.append(feat_proj)
+
+        # 2. Rasterização (Ground Truth) usando os features reprojetados
         mask = self.processor.create_mask_from_geojson(
-            geojson_features, img_transform, (tensor.shape[1], tensor.shape[2])
+            reprojected_features, img_transform, (tensor.shape[1], tensor.shape[2])
         )
 
         # 3. Tiling
