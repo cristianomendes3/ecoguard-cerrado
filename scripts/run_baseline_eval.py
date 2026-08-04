@@ -2,7 +2,7 @@ import logging
 
 import numpy as np
 
-from src.processor import DataProcessor
+from scripts.processor import DataProcessor
 
 
 logging.basicConfig(level=logging.INFO)

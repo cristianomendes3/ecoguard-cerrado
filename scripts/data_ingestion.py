@@ -7,6 +7,16 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import requests
 
+import warnings
+import logging
+
+# Silencia o rasterio para mensagens de INFO
+logging.getLogger("rasterio").setLevel(logging.ERROR)
+logging.getLogger("botocore").setLevel(logging.ERROR)
+
+# Ignora avisos de funções obsoletas (DeprecationWarning do NumPy 2.5)
+warnings.filterwarnings("ignore", category=DeprecationWarning)
+
 # Carrega variáveis de ambiente do arquivo .env local, mantendo credenciais seguras.
 try:
     from dotenv import load_dotenv
@@ -433,6 +443,79 @@ class DataIngestionPipeline:
             logger.error(f"[TENSOR] Erro ao extrair tensor: {e}")
             return None, None, None
 
+    def save_tensor_to_tif(self, tensor: np.ndarray, transform, crs, output_path: str):
+        """
+        Salva um tensor multiespectral no formato GeoTIFF.
+        """
+        import rasterio
+        
+        # O tensor está no formato (Canais, Altura, Largura)
+        canais, altura, largura = tensor.shape
+        
+        with rasterio.open(
+            output_path,
+            'w',
+            driver='GTiff',
+            height=altura,
+            width=largura,
+            count=canais,
+            dtype=tensor.dtype,
+            crs=crs,
+            transform=transform,
+        ) as dst:
+            dst.write(tensor)
+        logger.info(f"[ARQUIVO] Salvo com sucesso em: {output_path}")
+
+    def generate_mask_tensor(self, date_range: Tuple[str, str], transform, shape: Tuple[int, int], crs) -> Optional[np.ndarray]:
+        """
+        Consulta os alertas do MapBiomas, extrai os polígonos (WKT) 
+        e os rasteriza em uma máscara binária compatível com a imagem de satélite.
+        """
+        try:
+            from shapely import wkt
+            import geopandas as gpd
+            from rasterio.features import rasterize
+            
+            logger.info("[MÁSCARA] Buscando polígonos no MapBiomas para rasterização...")
+            # Busca os alertas (isso traz os dados em WKT)
+            alertas = self.query_mapbiomas_alerts(date_range, biome="CERRADO")
+            
+            geometrias = []
+            for alerta in alertas:
+                if alerta.get("geometry"):
+                    geom = wkt.loads(alerta["geometry"])
+                    geometrias.append(geom)
+            
+            # Se não houver alertas na data, a máscara é toda preta (zeros)
+            if not geometrias:
+                logger.info("[MÁSCARA] Nenhum alerta encontrado. Gerando máscara vazia.")
+                return np.zeros((1, shape[0], shape[1]), dtype=np.uint8)
+                
+            # Cria um GeoDataFrame e reprojeta para o mesmo CRS (UTM) da imagem do Sentinel-2
+            gdf = gpd.GeoDataFrame(geometry=geometrias, crs="EPSG:4326")
+            gdf = gdf.to_crs(crs)
+            
+            # Desenha (rasteriza) os polígonos na matriz!
+            mask_2d = rasterize(
+                [(geom, 1) for geom in gdf.geometry],
+                out_shape=shape,       # Usa a exata mesma (Altura, Largura) do tensor da imagem
+                transform=transform,   # Usa a exata mesma posição geográfica da imagem
+                fill=0,
+                dtype=np.uint8
+            )
+            
+            # Adiciona a dimensão do canal para ficar (1, H, W)
+            mask_tensor = np.expand_dims(mask_2d, axis=0)
+            logger.info(f"[MÁSCARA] Máscara gerada com sucesso. Shape: {mask_tensor.shape}")
+            return mask_tensor
+            
+        except ImportError as e:
+            logger.error(f"[MÁSCARA] Instale as bibliotecas geoespaciais: pip install geopandas shapely. Erro: {e}")
+            return None
+        except Exception as e:
+            logger.error(f"[MÁSCARA] Erro ao gerar máscara: {e}")
+            return None
+
 if __name__ == "__main__":
     import sys
     set_global_seeds(42)
@@ -496,7 +579,67 @@ if __name__ == "__main__":
             print(f"  {nome}: {qtd}")
         raise SystemExit(0)
 
-    # 4. Fluxo principal (Default): Demonstração STAC + MapBiomas
+    # 4. Uso: python data_ingestion.py --download-cenariosunet
+    if "--download-cenariosunet" in sys.argv:
+        print("=== Iniciando Download dos Cenários para U-Net ===")
+        
+        os.makedirs("dados/cenarios_unet/imagens", exist_ok=True)
+        os.makedirs("dados/cenarios_unet/mascaras", exist_ok=True)
+        
+        cenarios_unet = [
+            {
+                "id": "cenario_1_fazenda",
+                "titulo": "Cenário 1: Fazenda Consolidada",
+                "bbox": [-45.50, -12.20, -45.45, -12.15],
+                "data": ("2026-01-01", "2026-06-30")
+            },
+            {
+                "id": "cenario_2_desmatamento",
+                "titulo": "Cenário 2: Desmatamento Recente",
+                "bbox": [-42.9575, -5.2550, -42.8575, -5.1550],
+                "data": ("2026-01-01", "2026-06-30")
+            },
+            {
+                "id": "cenario_3_reserva",
+                "titulo": "Cenário 3: Reserva Natural na Seca",
+                "bbox": [-46.8603, -10.9095, -46.7603, -10.8095],
+                "data": ("2026-01-01", "2026-06-30")
+            },
+        ]
+        
+        for cenario in cenarios_unet:
+            print(f"\n-> Processando {cenario['id']}...")
+            
+            # 4.1 Busca a IMAGEM no STAC
+            stac_item = pipeline.fetch_sentinel_item(cenario["bbox"], cenario["data"])
+            
+            if stac_item:
+                tensor, transform, crs = pipeline.extract_spectral_tensor(stac_item, cenario["bbox"])
+                
+                if tensor is not None:
+                    caminho_img = f"dados/cenarios_unet/imagens/{cenario['id']}.tif"
+                    pipeline.save_tensor_to_tif(tensor, transform, crs, caminho_img)
+                    
+                    # 4.2 Gera a MÁSCARA baseada no MapBiomas
+                    altura, largura = tensor.shape[1], tensor.shape[2]
+                    
+                    mascara_tensor = pipeline.generate_mask_tensor(
+                        date_range=cenario["data"],
+                        transform=transform,
+                        shape=(altura, largura),
+                        crs=crs
+                    )
+                    
+                    if mascara_tensor is not None:
+                        caminho_mask = f"dados/cenarios_unet/mascaras/{cenario['id']}.tif"
+                        pipeline.save_tensor_to_tif(mascara_tensor, transform, crs, caminho_mask)
+                        print(f"[SUCESSO] Par (Imagem + Máscara) gerado para {cenario['id']}!")
+            else:
+                print(f"[ERRO] Não foi possível encontrar imagem para {cenario['id']}")
+                
+        raise SystemExit(0)
+
+    # 5. Fluxo principal (Default): Demonstração STAC + MapBiomas
     janela_validada = ("2026-01-01", "2026-06-01")
     logger.info(f"Iniciando captura de dados no período: {janela_validada}")
 
@@ -514,7 +657,7 @@ if __name__ == "__main__":
     
     if stac_item:
         # Desempacota o retorno da função extract_spectral_tensor
-        tensor, transform = pipeline.extract_spectral_tensor(stac_item, alerta_alvo['bbox'])
+        tensor, transform, crs = pipeline.extract_spectral_tensor(stac_item, alerta_alvo['bbox'])
 
         if tensor is not None:
             print(f"[SUCESSO] Pipeline STAC concluído. Formato do Tensor: {tensor.shape}")

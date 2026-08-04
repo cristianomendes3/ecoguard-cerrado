@@ -217,7 +217,12 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
+# Bancos de dados locais e rastreamento de experimentos
+mlflow.db
+mlruns/
+
 # Bloqueio de Imagens de Satélite e Shapefiles (Evita travar o GitHub)
+dados/
 data/
 *.tif
 *.tiff
@@ -225,3 +230,7 @@ data/
 *.shx
 *.dbf
 *.prj
+
+# EXCEÇÃO: Permitir o envio dos dados de amostra para a arquitetura U-Net
+!dados/cenarios_unet/
+!dados/cenarios_unet/**/*.tif

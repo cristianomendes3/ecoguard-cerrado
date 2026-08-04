@@ -4,8 +4,8 @@ import logging
 import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.colors import ListedColormap
-from src.processor import DataProcessor
-from src.metrics import MetricsEvaluator
+from scripts.processor import DataProcessor
+from scripts.metrics import MetricsEvaluator
 from shapely import wkt
 from shapely.geometry import mapping
 

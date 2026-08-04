@@ -1,4 +1,4 @@
-from src.data_ingestion import DataIngestionPipeline
+from scripts.data_ingestion import DataIngestionPipeline
 
 def testar_ingestao():
     print("--- Iniciando Teste de Ingestão ---")
@@ -16,9 +16,10 @@ def testar_ingestao():
 
         if item:
             # Extrair tensor
-            tensor, tensor_transform = pipeline.extract_spectral_tensor(item, alerta['bbox'], bands=['blue', 'green', 'red', 'nir'])
+            tensor, tensor_transform, crs = pipeline.extract_spectral_tensor(item, alerta['bbox'])
             print(f"Sucesso! Dimensões do Tensor: {tensor.shape}")
             print(f"Transform do recorte: {tensor_transform}")
+            print(f"CRS do recorte: {crs}")
         else:
             print("Falha: Item STAC não encontrado.")
     else:

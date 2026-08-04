@@ -1,5 +1,5 @@
-from src.data_ingestion import DataIngestionPipeline
-from src.geo_utils import GeoProcessor
+from scripts.data_ingestion import DataIngestionPipeline
+from scripts.geo_utils import GeoProcessor
 import logging
 import pyproj
 from shapely.geometry import shape, mapping
