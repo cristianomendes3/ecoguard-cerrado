@@ -1,29 +1,48 @@
+import logging
 from scripts.data_ingestion import DataIngestionPipeline
 
-def testar_ingestao():
-    print("--- Iniciando Teste de Ingestão ---")
+# Configuração de logger para testes
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+logger = logging.getLogger(__name__)
+
+def testar_ingestao() -> None:
+    """
+    Testa a integração fim-a-fim do pipeline de ingestão de dados.
+    Verifica a comunicação com a API do MapBiomas, o resgate de coordenadas
+    e a extração de matrizes multiespectrais do catálogo STAC (AWS).
+    """
+    logger.info("Iniciando Teste de Integração: Ingestão de Dados")
     pipeline = DataIngestionPipeline()
 
-    # Consultar alertas simulados
-    alertas = pipeline.query_mapbiomas_alerts(("2026-05-01", "2026-05-31"))
+    # Define uma janela temporal simulada para a busca
+    janela_teste = ("2026-05-01", "2026-05-31")
+    logger.info(f"Consultando alertas no período: {janela_teste}")
+    
+    alertas = pipeline.query_mapbiomas_alerts(janela_teste, biome="CERRADO")
 
-    if alertas:
-        alerta = alertas[0]
-        print(f"Alerta encontrado: {alerta['id']}")
+    if not alertas:
+        logger.error("Falha no Teste: Nenhum alerta retornado pelo MapBiomas.")
+        return
 
-        # Buscar item STAC
-        item = pipeline.fetch_sentinel_item(alerta['bbox'], "2026-05-01/2026-06-01")
+    alerta = alertas[0]
+    logger.info(f"Alerta detectado: ID {alerta['id']} | BBOX: {alerta['bbox']}")
 
-        if item:
-            # Extrair tensor
-            tensor, tensor_transform, crs = pipeline.extract_spectral_tensor(item, alerta['bbox'])
-            print(f"Sucesso! Dimensões do Tensor: {tensor.shape}")
-            print(f"Transform do recorte: {tensor_transform}")
-            print(f"CRS do recorte: {crs}")
-        else:
-            print("Falha: Item STAC não encontrado.")
+    logger.info("Iniciando busca do respectivo item STAC na AWS...")
+    item = pipeline.fetch_sentinel_item(alerta['bbox'], "2026-05-01/2026-06-01")
+
+    if not item:
+        logger.error("Falha no Teste: Item STAC não localizado para as coordenadas informadas.")
+        return
+
+    tensor, tensor_transform, crs = pipeline.extract_spectral_tensor(item, alerta['bbox'])
+    
+    if tensor is not None:
+        logger.info("[SUCESSO] Ingestão completada com êxito!")
+        logger.info(f" -> Dimensões do Tensor: {tensor.shape}")
+        logger.info(f" -> Matriz de Transformação: {tensor_transform}")
+        logger.info(f" -> Sistema de Referência (CRS): {crs}")
     else:
-        print("Falha: Nenhum alerta MapBiomas retornado.")
+        logger.error("Falha no Teste: Erro na extração da matriz espectral.")
 
 if __name__ == "__main__":
     testar_ingestao()

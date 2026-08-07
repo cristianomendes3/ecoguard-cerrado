@@ -1,31 +1,41 @@
-from src.processor import DataProcessor
 import logging
+from scripts.processor import DataProcessor
 
-# Configuração mínima de log para ver o que está acontecendo
-logging.basicConfig(level=logging.INFO)
+# Configuração de logger para testes
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+logger = logging.getLogger(__name__)
 
-def testar_pipeline_completo():
-    print("\n--- TESTE DE INTEGRAÇÃO: Orquestrador ---")
+def testar_pipeline_completo() -> None:
+    """
+    Testa a orquestração central do sistema (DataProcessor).
+    Valida o fluxo encadeado de ingestão, rasterização geométrica 
+    e recorte de matrizes (Tiling) em uma única chamada.
+    """
+    logger.info("Iniciando Teste de Integração: Orquestrador Principal")
+    
     try:
-        # Inicializa o orquestrador
         processor = DataProcessor()
         
-        # BBOX de teste (área no Matopiba)
-        bbox = [-45.21, -8.45, -45.15, -8.39]
+        # BBOX piloto na região do Matopiba
+        bbox_piloto = [-45.21, -8.45, -45.15, -8.39]
+        janela_piloto = "2026-05-01/2026-06-01"
         
-        # Executa o pipeline (passamos uma lista vazia de geometrias para o teste inicial)
-        # O processador deve baixar o tensor e processar os tiles
-        tiles, img_transform = processor.run_full_pipeline(bbox, "2026-05-01/2026-06-01", [])
+        logger.info(f"Executando run_full_pipeline na BBOX {bbox_piloto}...")
         
-        print(f"\n[SUCESSO] Pipeline finalizado!")
-        print(f"Total de tiles gerados: {len(tiles)}")
+        # Executa o pipeline simulando ausência de polígonos de desmatamento (lista vazia)
+        tiles, img_transform = processor.run_full_pipeline(bbox_piloto, janela_piloto, [])
+        
+        logger.info("[SUCESSO] Pipeline orquestrado sem falhas estruturais!")
+        logger.info(f" -> Lotes (Tiles) gerados: {len(tiles)}")
+        
         if len(tiles) > 0:
-            print(f"Dimensão de um tile de cena: {tiles[0][0].shape}")
-            print(f"Dimensão de um tile de máscara: {tiles[0][1].shape}")
-            print(f"Transform do recorte: {img_transform}")
+            tensor_cena, tensor_mascara = tiles[0]
+            logger.info(f" -> Shape do Lote Espectral: {tensor_cena.shape}")
+            logger.info(f" -> Shape do Lote da Máscara: {tensor_mascara.shape}")
+            logger.info(f" -> Transformação Geográfica: {img_transform}")
         
     except Exception as e:
-        print(f"\n[ERRO] O pipeline falhou no teste de integração: {e}")
+        logger.error(f"O pipeline falhou durante o teste de integração: {e}")
 
 if __name__ == "__main__":
     testar_pipeline_completo()
