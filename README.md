@@ -1,4 +1,3 @@
-```markdown
 # 🌳 EcoGuard-Cerrado: Segmentação Espaço-Temporal de Desmatamento para Auditoria ESG
 
 [![Python](https://img.shields.io/badge/Python-3.11+-blue.svg)](https://www.python.org/)
@@ -33,7 +32,7 @@ Este projeto não depende de downloads manuais em massa. O ecossistema processa 
 
 ## 📂 Estrutura do Repositório
 
-O repositório foi rigorosamente modularizado seguindo padrões de engenharia de software[cite: 26], isolando ingestão, pré-processamento, modelagem e testes:
+O repositório foi rigorosamente modularizado seguindo padrões de engenharia de software, isolando ingestão, pré-processamento, modelagem e testes:
 
 ```text
 ecoguard-cerrado/
@@ -56,7 +55,7 @@ ecoguard-cerrado/
 ├── utils/                            # Artefatos gerados (Arquivos não-rastreados por padrão)
 │   ├── melhor_modelo_unet.pth        # Pesos congelados (Pós-treinamento)
 │   └── auditorias/                   # Saídas visuais gráficas e mapas de confiança
-├── requirements.txt                  # Mapeamento estrito de dependências[cite: 26]
+├── requirements.txt                  # Mapeamento estrito de dependências
 └── README.md                         # Esta documentação
 
 ```
@@ -72,7 +71,7 @@ Garantir que o ecossistema seja reproduzível e previsível (fixado globalmente 
 Utilizamos `venv` (ou ferramentas ágeis como `uv`) para isolar as bibliotecas.
 
 ```bash
-git clone [https://github.com/cristianomendes3/ecoguard-cerrado.git](https://github.com/cristianomendes3/ecoguard-cerrado.git)
+git clone https://github.com/cristianomendes3/ecoguard-cerrado.git
 cd ecoguard-cerrado
 
 # Criar ambiente virtual
