@@ -1,73 +1,66 @@
 import torch
+import torch.nn as nn
 import segmentation_models_pytorch as smp
 
-def build_unet():
+class BCEDiceLoss(nn.Module):
     """
-    Constrói a U-Net com backbone ResNet34 adaptada para 4 canais.
+    Função de Custo Híbrida combinando Binary Cross-Entropy e Dice Loss.
+    Mitiga o desbalanceamento intrínseco (poucos pixels de desmatamento).
     """
+    def __init__(self, pos_weight_value: float = 10.0, weight_bce: float = 0.4, weight_dice: float = 0.6):
+        super(BCEDiceLoss, self).__init__()
+        
+        if pos_weight_value is not None:
+            pos_weight_tensor = torch.tensor([pos_weight_value])
+            self.bce = nn.BCEWithLogitsLoss(pos_weight=pos_weight_tensor)
+        else:
+            self.bce = nn.BCEWithLogitsLoss()
+            
+        self.weight_bce = weight_bce
+        self.weight_dice = weight_dice
+
+    def forward(self, logits: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
+        if hasattr(self.bce, 'pos_weight') and self.bce.pos_weight is not None:
+            self.bce.pos_weight = self.bce.pos_weight.to(logits.device)
+            
+        bce_loss = self.bce(logits, targets)
+        
+        probs = torch.sigmoid(logits)
+        probs_flat = probs.view(-1)
+        targets_flat = targets.view(-1)
+        
+        smooth = 1e-6
+        intersecao = (probs_flat * targets_flat).sum()
+        dice_score = (2. * intersecao + smooth) / (probs_flat.sum() + targets_flat.sum() + smooth)
+        
+        return (self.weight_bce * bce_loss) + (self.weight_dice * (1.0 - dice_score))
+
+def build_unet() -> smp.Unet:
+    """Constrói a rede U-Net com backbone ResNet34 adaptado para 4 canais."""
     model = smp.Unet(
-        encoder_name="resnet34",        # Backbone robusto e eficiente para extração de features
-        encoder_weights="imagenet",     # Pesos pré-treinados para acelerar o aprendizado
-        in_channels=4,                  # NOSSA MODIFICAÇÃO: RGB + NIR
-        classes=1,                      # Saída Binária: 1 = Desmatamento, 0 = Preservado
-        activation="sigmoid"            # Retorna probabilidade de 0.0 a 1.0 por pixel
+        encoder_name="resnet34",        
+        encoder_weights="imagenet",     
+        in_channels=4,                  # Modificação: 3 Canais RGB + 1 Canal Temporal
+        classes=1,                      
+        activation=None                 
     )
     return model
 
-def get_loss_function():
-    """
-    Retorna a função de perda configurada para lidar com desbalanceamento de classe.
-    Usamos a Dice Loss, ideal para segmentação onde a classe alvo (desmatamento) é rara.
-    """
-    # mode="binary" pois estamos classificando apenas "desmatamento" vs "fundo"
-    return smp.losses.DiceLoss(mode="binary")
+def get_loss_function() -> BCEDiceLoss:
+    """Instancia a função de perda customizada do projeto."""
+    return BCEDiceLoss(pos_weight_value=10.0, weight_bce=0.4, weight_dice=0.6)
 
-def calculate_iou(pred, target, threshold=0.5):
+def calculate_iou(logits: torch.Tensor, target: torch.Tensor, threshold: float = 0.35) -> float:
     """
-    Calcula a métrica Intersection over Union (IoU).
+    Calcula a métrica Intersection over Union (IoU) no limiar operacional da rede.
     """
-    # Transforma as probabilidades em 0 ou 1 baseando-se no limiar de 50%
+    pred = torch.sigmoid(logits).view(-1)
+    target = target.view(-1)
+    
     pred_bin = (pred > threshold).float()
-
-    # Achata os tensores de matrizes 2D para vetores 1D para facilitar o cálculo
-    pred_flat = pred_bin.view(-1)
-    target_flat = target.view(-1)
-
-    # Calcula a interseção e a união
-    intersection = (pred_flat * target_flat).sum()
-    union = pred_flat.sum() + target_flat.sum() - intersection
-
-    # Evita divisão por zero
-    if union == 0:
-        return torch.tensor(1.0)  # Se não há desmatamento nem previsão, IoU = 1.0
-
-    return (intersection / union).item()  # Retorna o valor como float
-
-if __name__ == "__main__":
-    print("[MODELO] Inicializando Teste de Sanidade da Arquitetura...")
-
-    # 1. Instanciando os componentes
-    modelo = build_unet()
-    criterio_loss = get_loss_function()
-
-    # 2. Simulando a saída do nosso scripts/dataset.py: [Batch, Canais, Altura, Largura]
-    dummy_input = torch.randn(2, 4, 256, 256) 
-    dummy_target = torch.randint(0, 2, (2, 1, 256, 256)).float()
-
-    print("-> Executando Forward Pass (inferência)...")
-
-    # Desligamos o cálculo de gradientes para simular apenas a inferência
-    with torch.no_grad():
-        saida = modelo(dummy_input)
-        loss_val = criterio_loss(saida, dummy_target)
-        iou_val = calculate_iou(saida, dummy_target)
-
-    print("-" * 50)
-    print("VERIFICAÇÃO DE REQUISITOS DA ARQUITETURA")
-    print("-" * 50)
-    print(f"-> Formato de Entrada: {dummy_input.shape}")
-    print(f"-> Formato de Saída:   {saida.shape} (Esperado: [2, 1, 256, 256])")
-    print(f"-> Valor da Loss (Dice): {loss_val.item():.4f}")
-    print(f"-> IoU Inicial (aleatório): {iou_val:.4f}")
-    print("-" * 50)
-    print("[SUCESSO] Arquitetura U-Net multicanal, Dice Loss e IoU configurados e validados.")
+    intersection = (pred_bin * target).sum()
+    union = pred_bin.sum() + target.sum() - intersection
+    
+    if union == 0: 
+        return 1.0  
+    return (intersection / union).item()
